@@ -23,8 +23,6 @@ configurations.configureEach {
     resolutionStrategy.cacheChangingModulesFor(0, "seconds")
 }
 
-
-
 fun getProps(propName: String): String {
     val propsInEnv = System.getenv("LOCAL_PROPERTIES")
     if (propsInEnv != null) {
@@ -380,11 +378,6 @@ dependencies {
     compileOnly(project(":libxposed-api"))
     annotationProcessor("org.jetbrains.kotlinx:kotlinx-metadata-jvm:0.9.0")
     ksp("org.jetbrains.kotlinx:kotlinx-metadata-jvm:0.9.0")
-}
-
-// For libghostty-android snapshots; remove after release.
-configurations.configureEach {
-    resolutionStrategy.cacheChangingModulesFor(0, "seconds")
 }
 
 val playCredentialsJSON = rootProject.file("service-account-credentials.json")

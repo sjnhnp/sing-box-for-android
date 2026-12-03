@@ -11,7 +11,6 @@ import android.os.Process
 import android.provider.Settings
 import android.system.OsConstants
 import android.util.Log
-
 import io.nekohasekai.libbox.AutoRedirectHandler
 import io.nekohasekai.libbox.AutoRedirectSession
 import io.nekohasekai.libbox.BridgeOptions
@@ -36,6 +35,7 @@ import io.nekohasekai.sfa.ktx.toStringIterator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.lang.reflect.InvocationTargetException
 import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.InterfaceAddress
@@ -131,7 +131,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
             runCatching {
                 val searchDomainArray = StringArray(
                     linkProperties.domains
-                        ?.split(' ')
+                        ?.split(Regex("""[,\s]+"""))
                         ?.filter { it.isNotEmpty() }
                         .orEmpty()
                         .iterator(),
@@ -358,14 +358,27 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                 destinationPort: Int,
                 firstPacket: ByteArray?,
             ): Int = try {
-                handler.judgeFlow(
+                val method = handler.javaClass.getMethod(
+                    "judgeFlow",
+                    Int::class.javaPrimitiveType,
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    ByteArray::class.java,
+                )
+                method.invoke(
+                    handler,
                     ipProtocol,
                     sourceAddress,
                     sourcePort,
                     destinationAddress,
                     destinationPort,
                     firstPacket,
-                )
+                ) as Int
+            } catch (e: InvocationTargetException) {
+                val cause = e.cause ?: e
+                throw IllegalStateException(cause.message ?: cause.toString())
             } catch (e: Exception) {
                 throw IllegalStateException(e.message ?: e.toString())
             }
@@ -377,6 +390,16 @@ interface PlatformInterfaceWrapper : PlatformInterface {
             // Binder only marshals a handful of exception types; a Go error escaping here
             // reaches the root service as a bare failure without the message, so it is
             // converted to IllegalStateException.
+            override fun getJudgeFlow(): ParcelFileDescriptor = try {
+                val fd = handler.javaClass.getMethod("judgeFlowFileDescriptor").invoke(handler) as Int
+                ParcelFileDescriptor.adoptFd(fd)
+            } catch (e: InvocationTargetException) {
+                val cause = e.cause ?: e
+                throw IllegalStateException(cause.message ?: cause.toString())
+            } catch (e: Exception) {
+                throw IllegalStateException(e.message ?: e.toString())
+            }
+
             override fun getRedirectListener(): ParcelFileDescriptor = try {
                 ParcelFileDescriptor.adoptFd(handler.redirectListenerFileDescriptor())
             } catch (e: Exception) {
