@@ -32,10 +32,10 @@ import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.constant.Action
 import io.nekohasekai.sfa.ktx.toList
 import io.nekohasekai.sfa.ktx.toStringIterator
+import io.nekohasekai.sfa.vendor.PackageQueryManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.File
-import java.lang.reflect.InvocationTargetException
 import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.InterfaceAddress
@@ -93,9 +93,9 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                         error("android: findConnectionOwner not supported on this libbox version")
                     }
                 }
-            val packages = Application.packageManager.getPackagesForUid(owner.userId)
-            owner.userName = packages?.firstOrNull() ?: ""
-            owner.setAndroidPackageNames(StringArray(packages?.toList()?.iterator() ?: emptyList<String>().iterator()))
+            val packages = PackageQueryManager.getPackagesForUid(owner.userId)
+            owner.userName = packages.firstOrNull() ?: ""
+            owner.setAndroidPackageNames(StringArray(packages.iterator()))
             return owner
         } catch (e: Exception) {
             Log.e("PlatformInterface", "findConnectionOwner", e)
@@ -126,16 +126,14 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                 networkInterfaces.find { it.name == boxInterface.name } ?: continue
             boxInterface.dnsServer =
                 StringArray(linkProperties.dnsServers.mapNotNull { it.hostAddress }.iterator())
-            runCatching {
-                val searchDomainArray = StringArray(
+            boxInterface.dnsSearchDomain =
+                StringArray(
                     linkProperties.domains
                         ?.split(Regex("""[,\s]+"""))
                         ?.filter { it.isNotEmpty() }
                         .orEmpty()
                         .iterator(),
                 )
-                boxInterface.javaClass.getMethod("setDnsSearchDomain", StringArray::class.java).invoke(boxInterface, searchDomainArray)
-            }
             boxInterface.gateway =
                 StringArray(
                     linkProperties.routes
@@ -340,7 +338,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
         return RootBridgeSessionWrapper(session)
     }
 
-    override fun usePlatformAutoRedirect(): Boolean = RootClient.rootAvailable.value ?: runBlocking(Dispatchers.IO) {
+    override fun usePlatformAutoRedirect(): Boolean = runBlocking(Dispatchers.IO) {
         RootClient.checkRootAvailable()
     }
 
@@ -348,39 +346,6 @@ interface PlatformInterfaceWrapper : PlatformInterface {
         options!!
         handler!!
         val binderHandler = object : IAutoRedirectHandler.Stub() {
-            override fun judgeFlow(
-                ipProtocol: Int,
-                sourceAddress: String?,
-                sourcePort: Int,
-                destinationAddress: String?,
-                destinationPort: Int,
-                firstPacket: ByteArray?,
-            ): Int = try {
-                val method = handler.javaClass.getMethod(
-                    "judgeFlow",
-                    Int::class.javaPrimitiveType,
-                    String::class.java,
-                    Int::class.javaPrimitiveType,
-                    String::class.java,
-                    Int::class.javaPrimitiveType,
-                    ByteArray::class.java,
-                )
-                method.invoke(
-                    handler,
-                    ipProtocol,
-                    sourceAddress,
-                    sourcePort,
-                    destinationAddress,
-                    destinationPort,
-                    firstPacket,
-                ) as Int
-            } catch (e: InvocationTargetException) {
-                val cause = e.cause ?: e
-                throw IllegalStateException(cause.message ?: cause.toString())
-            } catch (e: Exception) {
-                throw IllegalStateException(e.message ?: e.toString())
-            }
-
             override fun writeLog(level: Int, message: String?) {
                 handler.writeLog(level, message)
             }
@@ -389,11 +354,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
             // reaches the root service as a bare failure without the message, so it is
             // converted to IllegalStateException.
             override fun getJudgeFlow(): ParcelFileDescriptor = try {
-                val fd = handler.javaClass.getMethod("judgeFlowFileDescriptor").invoke(handler) as Int
-                ParcelFileDescriptor.adoptFd(fd)
-            } catch (e: InvocationTargetException) {
-                val cause = e.cause ?: e
-                throw IllegalStateException(cause.message ?: cause.toString())
+                ParcelFileDescriptor.adoptFd(handler.judgeFlowFileDescriptor())
             } catch (e: Exception) {
                 throw IllegalStateException(e.message ?: e.toString())
             }
@@ -451,7 +412,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     }
 
     override fun lookupUser(username: String?): io.nekohasekai.libbox.PlatformUser {
-        val resolved = UserResolver.resolve(Application.packageManager, username!!)
+        val resolved = UserResolver.resolve(username!!, PackageQueryManager::getApplicationInfo)
         val platformUser = io.nekohasekai.libbox.PlatformUser()
         platformUser.username = resolved.packageName
         platformUser.uid = resolved.uid

@@ -9,6 +9,8 @@ import io.nekohasekai.sfa.utils.CommandTarget
 import io.nekohasekai.sfa.utils.StreamSubscription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.lang.reflect.InvocationTargetException
 
 data class TailscalePeerData(
     val id: String,
@@ -73,9 +75,14 @@ data class TailscaleStatusState(
     val endpoints: List<TailscaleEndpointData> = emptyList(),
     val isSubscribed: Boolean = false,
     val hasUpdate: Boolean = false,
+    val supportsReauthenticate: Boolean = false,
 )
 
 class TailscaleStatusViewModel : BaseViewModel<TailscaleStatusState, Nothing>() {
+    companion object {
+        private const val MIN_API_VERSION_REAUTHENTICATE = 5
+    }
+
     private val statusSubscription = StreamSubscription<TailscaleStatusSubscription> { it.close() }
 
     override fun createInitialState() = TailscaleStatusState()
@@ -87,7 +94,13 @@ class TailscaleStatusViewModel : BaseViewModel<TailscaleStatusState, Nothing>() 
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val session = CommandTarget.standaloneClient()
+                val client = CommandTarget.standaloneClient()
+                val supportsReauthenticate = client.getAPIVersion() >= MIN_API_VERSION_REAUTHENTICATE
+                viewModelScope.launch {
+                    if (!currentState.isSubscribed) return@launch
+                    updateState { copy(supportsReauthenticate = supportsReauthenticate) }
+                }
+                val session = client
                     .subscribeTailscaleStatus(object : TailscaleStatusHandler {
                         override fun onStatusUpdate(status: TailscaleStatusUpdate) {
                             val endpoints = convertUpdate(status)
@@ -101,7 +114,9 @@ class TailscaleStatusViewModel : BaseViewModel<TailscaleStatusState, Nothing>() 
                             statusSubscription.discard(token)
                             viewModelScope.launch {
                                 if (!currentState.isSubscribed) return@launch
-                                updateState { copy(endpoints = emptyList(), isSubscribed = false, hasUpdate = false) }
+                                updateState {
+                                    copy(endpoints = emptyList(), isSubscribed = false, hasUpdate = false, supportsReauthenticate = false)
+                                }
                                 sendErrorMessage(message)
                             }
                         }
@@ -109,7 +124,9 @@ class TailscaleStatusViewModel : BaseViewModel<TailscaleStatusState, Nothing>() 
                 statusSubscription.store(token, session)
             } catch (_: Exception) {
                 viewModelScope.launch {
-                    updateState { copy(endpoints = emptyList(), isSubscribed = false, hasUpdate = false) }
+                    updateState {
+                        copy(endpoints = emptyList(), isSubscribed = false, hasUpdate = false, supportsReauthenticate = false)
+                    }
                 }
             }
         }
@@ -117,7 +134,9 @@ class TailscaleStatusViewModel : BaseViewModel<TailscaleStatusState, Nothing>() 
 
     fun cancel() {
         statusSubscription.close()
-        updateState { copy(endpoints = emptyList(), isSubscribed = false, hasUpdate = false) }
+        updateState {
+            copy(endpoints = emptyList(), isSubscribed = false, hasUpdate = false, supportsReauthenticate = false)
+        }
     }
 
     fun setExitNode(endpointTag: String, stableID: String) {
@@ -137,6 +156,22 @@ class TailscaleStatusViewModel : BaseViewModel<TailscaleStatusState, Nothing>() 
             } catch (e: Exception) {
                 sendErrorMessage(e.message ?: "logout failed")
             }
+        }
+    }
+
+    suspend fun reauthenticate(endpointTag: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val client = CommandTarget.standaloneClient()
+            val method = client.javaClass.getMethod("tailscaleReauthenticate", String::class.java)
+            method.invoke(client, endpointTag)
+            true
+        } catch (e: InvocationTargetException) {
+            val cause = e.cause ?: e
+            sendErrorMessage(cause.message ?: "reauthenticate failed")
+            false
+        } catch (e: Exception) {
+            sendErrorMessage(e.message ?: "reauthenticate failed")
+            false
         }
     }
 

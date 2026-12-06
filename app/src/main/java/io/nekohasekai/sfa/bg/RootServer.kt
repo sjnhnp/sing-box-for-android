@@ -119,7 +119,7 @@ class RootServer : RootService() {
             rows: Int,
             cols: Int,
         ): IRootShellSession {
-            val resolved = UserResolver.resolve(packageManager, user!!)
+            val resolved = UserResolver.resolve(user!!) { packageManager.getApplicationInfo(it, 0) }
             val shell: String
             val shellEnv: Array<String>
             val cwd: String
@@ -231,33 +231,17 @@ class RootServer : RootService() {
         }
 
         private fun startAutoRedirectLocked(options: ByteArray, handler: IAutoRedirectHandler): IAutoRedirectSession {
-            val autoRedirectHandler = Proxy.newProxyInstance(
-                AutoRedirectHandler::class.java.classLoader,
-                arrayOf(AutoRedirectHandler::class.java),
-            ) { _, method, args ->
-                when (method.name) {
-                    "judgeFlow" -> try {
-                        handler.judgeFlow(
-                            args[0] as Int,
-                            args[1] as? String,
-                            args[2] as Int,
-                            args[3] as? String,
-                            args[4] as Int,
-                            args[5] as? ByteArray,
-                        )
-                    } catch (e: RemoteException) {
-                        throw IOException(e)
-                    }
-
-                    "writeLog" -> {
+            val session = Libbox.newAutoRedirectService(
+                options,
+                object : AutoRedirectHandler {
+                    override fun writeLog(level: Int, message: String?) {
                         try {
-                            handler.writeLog(args[0] as Int, args[1] as? String)
+                            handler.writeLog(level, message)
                         } catch (_: RemoteException) {
                         }
-                        null
                     }
 
-                    "judgeFlowFileDescriptor" -> try {
+                    override fun judgeFlowFileDescriptor(): Int = try {
                         val judgeFlow = handler.judgeFlow
                             ?: throw IOException("no judge flow socket")
                         judgeFlow.detachFd()
@@ -265,7 +249,7 @@ class RootServer : RootService() {
                         throw IOException(e)
                     }
 
-                    "redirectListenerFileDescriptor" -> try {
+                    override fun redirectListenerFileDescriptor(): Int = try {
                         val listener = handler.redirectListener
                             ?: throw IOException("no redirect listener")
                         listener.detachFd()
@@ -273,20 +257,14 @@ class RootServer : RootService() {
                         throw IOException(e)
                     }
 
-                    "routeAddressSetFileDescriptor" -> try {
+                    override fun routeAddressSetFileDescriptor(): Int = try {
                         val addressSet = handler.routeAddressSet
                             ?: throw IOException("no route address set")
                         addressSet.detachFd()
                     } catch (e: RemoteException) {
                         throw IOException(e)
                     }
-
-                    else -> null
-                }
-            } as AutoRedirectHandler
-            val session = Libbox.newAutoRedirectService(
-                options,
-                autoRedirectHandler,
+                },
             )
             val binder = AutoRedirectSessionBinder(session, handler.asBinder())
             synchronized(autoRedirectSessions) {
