@@ -6,7 +6,8 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.TaildropChunkSize
+import io.nekohasekai.libbox.TaildropOutgoingFile
 import io.nekohasekai.libbox.TaildropSendHandler
 import io.nekohasekai.libbox.TaildropSendOptions
 import io.nekohasekai.libbox.TaildropSendSession
@@ -20,6 +21,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -159,7 +162,7 @@ object TaildropSendManager {
         @Synchronized
         fun set(newSession: TaildropSendSession) {
             if (closed) {
-                runCatching { newSession.close() }
+                runCatching { newSession.use { it.goClose() } }
                 return
             }
             session = newSession
@@ -170,7 +173,7 @@ object TaildropSendManager {
             closed = true
             val current = session
             session = null
-            runCatching { current?.close() }
+            runCatching { current?.use { it.goClose() } }
         }
     }
 
@@ -182,28 +185,29 @@ object TaildropSendManager {
         files: List<TaildropSendFile>,
     ) {
         try {
-            val options = TaildropSendOptions()
-            options.endpointTag = endpointTag
-            options.peerStableID = peerStableID
-            for (file in files) {
-                options.addFile(file.name, file.size)
-            }
             val finish = CompletableDeferred<String>()
-            val session = CommandTarget.standaloneClient().sendTaildropFiles(
-                options,
-                object : TaildropSendHandler {
-                    override fun onProgress(fileIndex: Int, sentBytes: Long) {
-                        updateFile(id, fileIndex) { copy(sentBytes = sentBytes) }
-                    }
+            val options = TaildropSendOptions(
+                endpointTag = endpointTag,
+                peerStableID = peerStableID,
+                files = files.map { TaildropOutgoingFile(it.name, it.size) },
+            )
+            val session = checkNotNull(
+                CommandTarget.standaloneClient().sendTaildropFiles(
+                    options,
+                    object : TaildropSendHandler {
+                        override fun onProgress(fileIndex: Int, sentBytes: Long) {
+                            updateFile(id, fileIndex) { copy(sentBytes = sentBytes) }
+                        }
 
-                    override fun onFileCompleted(fileIndex: Int, sentBytes: Long) {
-                        updateFile(id, fileIndex) { copy(size = sentBytes, sentBytes = sentBytes, completed = true) }
-                    }
+                        override fun onFileCompleted(fileIndex: Int, sentBytes: Long) {
+                            updateFile(id, fileIndex) { copy(size = sentBytes, sentBytes = sentBytes, completed = true) }
+                        }
 
-                    override fun onFinish(errorMessage: String) {
-                        finish.complete(errorMessage)
-                    }
-                },
+                        override fun onFinish(errorMessage: String) {
+                            finish.complete(errorMessage)
+                        }
+                    },
+                ),
             )
             holder.set(session)
 
@@ -225,9 +229,10 @@ object TaildropSendManager {
             updateSession(id) {
                 copy(finished = true, errorMessage = errorMessage.ifEmpty { null })
             }
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             updateSession(id) {
                 copy(
                     finished = true,
@@ -247,7 +252,7 @@ object TaildropSendManager {
     }
 
     private fun writeFile(session: TaildropSendSession, input: InputStream) {
-        val chunkSize = Libbox.TaildropChunkSize.toInt()
+        val chunkSize = TaildropChunkSize.toInt()
         var reachedEnd = false
         while (!reachedEnd) {
             val chunk = ByteArray(chunkSize)

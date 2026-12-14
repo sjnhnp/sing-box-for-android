@@ -85,7 +85,6 @@ import androidx.compose.ui.text.fromHtml
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -97,7 +96,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
 import dev.jeziellago.compose.markdowntext.MarkdownText
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.newStandaloneCommandClient
+import io.nekohasekai.libbox.parseRemoteProfileImportLink
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.R
@@ -117,7 +117,6 @@ import io.nekohasekai.sfa.compose.component.ServiceStatusBar
 import io.nekohasekai.sfa.compose.component.SnackbarHost
 import io.nekohasekai.sfa.compose.component.UpdateAvailableDialog
 import io.nekohasekai.sfa.compose.component.UptimeText
-import io.nekohasekai.sfa.compose.model.Connection
 import io.nekohasekai.sfa.compose.navigation.NavHost
 import io.nekohasekai.sfa.compose.navigation.NewProfileArgs
 import io.nekohasekai.sfa.compose.navigation.ProfileRoutes
@@ -127,6 +126,7 @@ import io.nekohasekai.sfa.compose.screen.configuration.ProfileImportHandler
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionDetailsScreen
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionsPage
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionsViewModel
+import io.nekohasekai.sfa.compose.screen.connections.rememberConnectionDetails
 import io.nekohasekai.sfa.compose.screen.dashboard.DashboardIntent
 import io.nekohasekai.sfa.compose.screen.dashboard.DashboardViewModel
 import io.nekohasekai.sfa.compose.screen.dashboard.GroupsCard
@@ -151,6 +151,7 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.hasPermission
 import io.nekohasekai.sfa.ktx.launchCustomTab
 import io.nekohasekai.sfa.update.UpdateState
+import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.utils.RemoteControlManager
 import io.nekohasekai.sfa.vendor.Vendor
 import kotlinx.coroutines.Dispatchers
@@ -222,13 +223,7 @@ class MainActivity :
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ConfigurationCompat.getLocales(resources.configuration)[0]?.let { locale ->
-            runCatching {
-                Libbox.setLocale(locale.toLanguageTag())
-            }.onFailure {
-                Log.d("MainActivity", "set locale: ${it.message}")
-            }
-        }
+        AppLanguage.applyCoreLocale(this)
         enableEdgeToEdge()
 
         if (savedInstanceState == null &&
@@ -297,8 +292,9 @@ class MainActivity :
         }
         if (uri.scheme == "sing-box" && uri.host == "import-remote-profile") {
             try {
-                val profile = Libbox.parseRemoteProfileImportLink(uri.toString())
-                pendingImportProfile = Triple(profile.name, profile.host, profile.url)
+                checkNotNull(parseRemoteProfileImportLink(uri.toString())).use { profile ->
+                    pendingImportProfile = Triple(profile.name, profile.host, profile.url)
+                }
                 showImportProfileDialog = true
             } catch (e: Exception) {
                 pendingIntentErrorMessage = e.message ?: getString(R.string.error_parse_profile_link)
@@ -465,7 +461,7 @@ class MainActivity :
                                 when (modeToShow) {
                                     UiEvent.ApplyServiceChange.Mode.Reload -> {
                                         withContext(Dispatchers.IO) {
-                                            Libbox.newStandaloneCommandClient().serviceReload()
+                                            checkNotNull(newStandaloneCommandClient()).use { it.serviceReload() }
                                         }
                                     }
 
@@ -1342,9 +1338,6 @@ class MainActivity :
         if (showGroupsSheet && !useNavigationRail) {
             val groupsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             val groupsViewModel: GroupsViewModel = hiltViewModel()
-            val groupsUiState by groupsViewModel.uiState.collectAsState()
-            val allCollapsed = groupsUiState.expandedGroups.isEmpty()
-
             ModalBottomSheet(
                 onDismissRequest = { showGroupsSheet = false },
                 sheetState = groupsSheetState,
@@ -1360,7 +1353,7 @@ class MainActivity :
                     GroupsCard(
                         serviceStatus = currentServiceStatus,
                         viewModel = groupsViewModel,
-                        listHeaderContent = {
+                        listHeaderContent = { hasGroups, allCollapsed ->
                             Row(
                                 modifier =
                                 Modifier
@@ -1375,7 +1368,7 @@ class MainActivity :
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                if (groupsUiState.groups.isNotEmpty()) {
+                                if (hasGroups) {
                                     IconButton(onClick = { groupsViewModel.toggleAllGroups() }) {
                                         Icon(
                                             imageVector = if (allCollapsed) {
@@ -1403,17 +1396,8 @@ class MainActivity :
         // Connections ModalBottomSheet
         if (showConnectionsSheet && !useNavigationRail) {
             val connectionsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            val connectionsViewModel: ConnectionsViewModel = viewModel()
-            val connectionsUiState by connectionsViewModel.uiState.collectAsState()
+            val connectionsViewModel: ConnectionsViewModel = hiltViewModel()
             var selectedConnectionId by remember { mutableStateOf<String?>(null) }
-            val selectedConnection = connectionsUiState.allConnections.find { it.id == selectedConnectionId }
-            var cachedConnection by remember { mutableStateOf<Connection?>(null) }
-            if (selectedConnection != null) {
-                cachedConnection = selectedConnection
-            } else if (selectedConnectionId != null && cachedConnection?.isActive == true) {
-                cachedConnection = cachedConnection?.copy(closedAt = System.currentTimeMillis())
-            }
-            val displayConnection = if (selectedConnectionId != null) cachedConnection else null
 
             LaunchedEffect(Unit) {
                 connectionsViewModel.setVisible(true)
@@ -1439,6 +1423,7 @@ class MainActivity :
                         .fillMaxWidth()
                         .fillMaxHeight(),
                 ) {
+                    val displayConnection = selectedConnectionId?.let { rememberConnectionDetails(connectionsViewModel, it) }
                     if (displayConnection != null) {
                         BackHandler {
                             selectedConnectionId = null

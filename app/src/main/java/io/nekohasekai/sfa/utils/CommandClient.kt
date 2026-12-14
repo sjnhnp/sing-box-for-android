@@ -1,19 +1,22 @@
 package io.nekohasekai.sfa.utils
 
 import android.util.Log
+import io.nekohasekai.libbox.CommandClashMode
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
+import io.nekohasekai.libbox.CommandConnections
+import io.nekohasekai.libbox.CommandGroup
+import io.nekohasekai.libbox.CommandLog
+import io.nekohasekai.libbox.CommandOutbounds
+import io.nekohasekai.libbox.CommandStatus
 import io.nekohasekai.libbox.ConnectionEvents
-import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LogEntry
-import io.nekohasekai.libbox.LogIterator
 import io.nekohasekai.libbox.OutboundGroup
-import io.nekohasekai.libbox.OutboundGroupItemIterator
-import io.nekohasekai.libbox.OutboundGroupIterator
+import io.nekohasekai.libbox.OutboundGroupItem
 import io.nekohasekai.libbox.StatusMessage
-import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.newCommandClient
+import io.nekohasekai.libbox.newRemoteCommandClient
 import io.nekohasekai.sfa.di.ApplicationScope
-import io.nekohasekai.sfa.ktx.toList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +60,7 @@ open class CommandClient @Inject constructor(
 
     private val additionalHandlers = Collections.synchronizedList(mutableListOf<Handler>())
     private var cachedGroups: MutableList<OutboundGroup>? = null
-    private var cachedOutbounds: List<io.nekohasekai.libbox.OutboundGroupItem>? = null
+    private var cachedOutbounds: List<OutboundGroupItem>? = null
 
     fun addHandler(handler: Handler, types: Set<ConnectionType>) {
         handlerTypes[handler] = types
@@ -123,7 +126,7 @@ open class CommandClient @Inject constructor(
         fun clearLogs() {}
         fun appendLogs(message: List<LogEntry>) {}
         fun updateGroups(newGroups: MutableList<OutboundGroup>) {}
-        fun updateOutbounds(outbounds: List<io.nekohasekai.libbox.OutboundGroupItem>) {}
+        fun updateOutbounds(outbounds: List<OutboundGroupItem>) {}
         fun initializeClashMode(modeList: List<String>, currentMode: String) {}
         fun updateClashMode(newMode: String) {}
         fun writeConnectionEvents(events: ConnectionEvents) {}
@@ -215,39 +218,50 @@ open class CommandClient @Inject constructor(
         lastConnectedRemoteServerId = remoteServer?.id
 
         scope.launch(Dispatchers.IO) {
-            previousClient?.apply {
+            previousClient?.use { client ->
                 runCatching {
-                    disconnect()
+                    client.disconnect()
                 }
             }
-
-            val options = CommandClientOptions()
-            types.forEach { connectionType ->
-                val command =
-                    when (connectionType) {
-                        ConnectionType.Status -> Libbox.CommandStatus
-                        ConnectionType.Groups -> Libbox.CommandGroup
-                        ConnectionType.Log -> Libbox.CommandLog
-                        ConnectionType.ClashMode -> Libbox.CommandClashMode
-                        ConnectionType.Connections -> Libbox.CommandConnections
-                        ConnectionType.Outbounds -> Libbox.CommandOutbounds
-                    }
-                options.addCommand(command)
-            }
-            options.statusInterval = 3 * 1000 * 1000 * 1000 // 3 seconds custom optimization
-
             val newClient: io.nekohasekai.libbox.CommandClient
             try {
-                newClient = if (remoteServer != null) {
-                    Libbox.newRemoteCommandClient(
-                        ClientHandler(epoch),
-                        options,
-                        CommandTarget.libboxOptions(remoteServer)
-                    )
-                } else {
-                    io.nekohasekai.libbox.CommandClient(ClientHandler(epoch), options)
+                val options = CommandClientOptions(
+                    commands = types.map { connectionType ->
+                        when (connectionType) {
+                            ConnectionType.Status -> CommandStatus
+                            ConnectionType.Groups -> CommandGroup
+                            ConnectionType.Log -> CommandLog
+                            ConnectionType.ClashMode -> CommandClashMode
+                            ConnectionType.Connections -> CommandConnections
+                            ConnectionType.Outbounds -> CommandOutbounds
+                        }
+                    },
+                    statusInterval = 3L * 1000 * 1000 * 1000, // 3 seconds custom optimization
+                )
+                newClient =
+                    if (remoteServer != null) {
+                        CommandTarget.libboxOptions(remoteServer).use { remoteOptions ->
+                            checkNotNull(
+                                newRemoteCommandClient(
+                                    ClientHandler(epoch),
+                                    options,
+                                    remoteOptions,
+                                ),
+                            )
+                        }
+                    } else {
+                        checkNotNull(newCommandClient(ClientHandler(epoch), options))
+                    }
+                try {
+                    newClient.connect()
+                } catch (e: Throwable) {
+                    newClient.use {
+                        runCatching {
+                            it.disconnect()
+                        }
+                    }
+                    throw e
                 }
-                newClient.connect()
             } catch (e: Exception) {
                 Log.d("CommandClient", "connect failed", e)
                 if (isActiveEpoch(epoch)) {
@@ -268,8 +282,10 @@ open class CommandClient @Inject constructor(
             }
 
             if (stale) {
-                runCatching {
-                    newClient.disconnect()
+                newClient.use {
+                    runCatching {
+                        it.disconnect()
+                    }
                 }
             }
             isInternalReconnecting = false
@@ -290,8 +306,10 @@ open class CommandClient @Inject constructor(
                 getAllHandlers().forEach { it.onDisconnected() }
             }
             GlobalScope.launch(Dispatchers.IO) {
-                runCatching {
-                    client.disconnect()
+                client.use {
+                    runCatching {
+                        it.disconnect()
+                    }
                 }
             }
         }
@@ -308,12 +326,12 @@ open class CommandClient @Inject constructor(
             Log.d("CommandClient", "connected")
         }
 
-        override fun disconnected(message: String?) {
+        override fun disconnected(message: String) {
             if (!isActiveEpoch(epoch)) return
             if (!isInternalReconnecting) {
                 getAllHandlers().forEach { it.onDisconnected() }
             }
-            if (message != null) {
+            if (message.isNotEmpty()) {
                 getAllHandlers().forEach {
                     it.onConnectionError(message)
                 }
@@ -321,24 +339,21 @@ open class CommandClient @Inject constructor(
             Log.d("CommandClient", "disconnected: $message")
         }
 
-        override fun writeGroups(message: OutboundGroupIterator?) {
-            if (message == null || !isActiveEpoch(epoch)) return
-            val groups = mutableListOf<OutboundGroup>()
-            while (message.hasNext()) {
-                groups.add(message.next())
+        override fun writeGroups(message: List<OutboundGroup>) {
+            if (!isActiveEpoch(epoch)) {
+                return
             }
+            val groups = message.toMutableList()
             cachedGroups = groups
             getAllHandlers().forEach { it.updateGroups(groups) }
         }
 
-        override fun writeOutbounds(message: OutboundGroupItemIterator?) {
-            if (message == null || !isActiveEpoch(epoch)) return
-            val outbounds = mutableListOf<io.nekohasekai.libbox.OutboundGroupItem>()
-            while (message.hasNext()) {
-                outbounds.add(message.next())
+        override fun writeOutbounds(message: List<OutboundGroupItem>) {
+            if (!isActiveEpoch(epoch)) {
+                return
             }
-            cachedOutbounds = outbounds
-            getAllHandlers().forEach { it.updateOutbounds(outbounds) }
+            cachedOutbounds = message
+            getAllHandlers().forEach { it.updateOutbounds(message) }
         }
 
         override fun setDefaultLogLevel(level: Int) {
@@ -351,10 +366,11 @@ open class CommandClient @Inject constructor(
             getAllHandlers().forEach { it.clearLogs() }
         }
 
-        override fun writeLogs(messageList: LogIterator?) {
-            if (messageList == null || !isActiveEpoch(epoch)) return
-            val logs = messageList.toList()
-            getAllHandlers().forEach { it.appendLogs(logs) }
+        override fun writeLogs(messageList: List<LogEntry>) {
+            if (!isActiveEpoch(epoch)) {
+                return
+            }
+            getAllHandlers().forEach { it.appendLogs(messageList) }
         }
 
         override fun writeStatus(message: StatusMessage) {
@@ -362,10 +378,9 @@ open class CommandClient @Inject constructor(
             getAllHandlers().forEach { it.updateStatus(message) }
         }
 
-        override fun initializeClashMode(modeList: StringIterator, currentMode: String) {
+        override fun initializeClashMode(modeList: List<String>, currentMode: String) {
             if (!isActiveEpoch(epoch)) return
-            val modes = modeList.toList()
-            getAllHandlers().forEach { it.initializeClashMode(modes, currentMode) }
+            getAllHandlers().forEach { it.initializeClashMode(modeList, currentMode) }
         }
 
         override fun updateClashMode(newMode: String) {
@@ -374,8 +389,11 @@ open class CommandClient @Inject constructor(
         }
 
         override fun writeConnectionEvents(events: ConnectionEvents?) {
-            if (events == null || !isActiveEpoch(epoch)) return
-            getAllHandlers().forEach { it.writeConnectionEvents(events) }
+            if (events == null) return
+            events.use { pendingEvents ->
+                if (!isActiveEpoch(epoch)) return
+                getAllHandlers().forEach { it.writeConnectionEvents(pendingEvents) }
+            }
         }
     }
 }

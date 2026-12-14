@@ -2,7 +2,7 @@ package io.nekohasekai.sfa.database
 
 import android.os.Build
 import androidx.room.Room
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.hasTunInbound
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.bg.ProxyService
@@ -162,25 +162,6 @@ object Settings {
         val selectedProfileId = selectedProfile
         if (selectedProfileId == -1L) return false
         val profile = ProfileManager.get(selectedProfileId) ?: return false
-        val text = File(profile.typed.path).readText()
-        val hasTunInboundMethod = runCatching {
-            Libbox::class.java.getMethod("hasTunInbound", String::class.java)
-        }.getOrNull()
-        if (hasTunInboundMethod != null) {
-            return (hasTunInboundMethod.invoke(null, text) as? Boolean) ?: false
-        }
-        return try {
-            val content = org.json.JSONObject(text)
-            val inbounds = content.optJSONArray("inbounds") ?: return false
-            for (index in 0 until inbounds.length()) {
-                val inbound = inbounds.optJSONObject(index)
-                if (inbound?.optString("type") == "tun") {
-                    return true
-                }
-            }
-            false
-        } catch (_: Exception) {
-            false
-        }
+        return hasTunInbound(File(profile.typed.path).readText())
     }
 }

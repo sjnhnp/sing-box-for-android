@@ -6,14 +6,16 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.getSystemService
-import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.newSetupOptions
+import io.nekohasekai.libbox.setup
 import io.nekohasekai.sfa.bg.AppChangeReceiver
 import io.nekohasekai.sfa.bg.CrashReportManager
 import io.nekohasekai.sfa.bg.OOMReportManager
@@ -22,6 +24,7 @@ import io.nekohasekai.sfa.bg.UpdateProfileWork
 import io.nekohasekai.sfa.compose.screen.tools.TaildropFiles
 import io.nekohasekai.sfa.constant.Bugs
 import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.HookModuleUpdateNotifier
 import io.nekohasekai.sfa.utils.HookStatusClient
@@ -34,8 +37,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.io.File
-import java.util.Locale
 import dagger.hilt.android.HiltAndroidApp
+import io.nekohasekai.libbox.reloadSetupOptions as libboxReloadSetupOptions
 import io.nekohasekai.sfa.Application as BoxApplication
 
 @HiltAndroidApp
@@ -53,12 +56,7 @@ class Application : Application() {
         super.onCreate()
         AppLifecycleObserver.register(this)
 
-//        Seq.setContext(this)
-        runCatching {
-            Libbox.setLocale(Locale.getDefault().toLanguageTag())
-        }.onFailure {
-            Log.d("Application", "set locale: ${it.message}")
-        }
+        AppLanguage.applyCoreLocale(this)
 
         filesDir.mkdirs()
         cacheDir.mkdirs()
@@ -91,6 +89,11 @@ class Application : Application() {
         )
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        AppLanguage.applyCoreLocale(this, newConfig)
+    }
+
     private fun installWorkingDir(): File? {
         workingDir?.let { return it }
         val dir = getExternalFilesDir(null) ?: return null
@@ -118,16 +121,16 @@ class Application : Application() {
             }
         }
         Settings.lastExecutedMajorVersion = currentMajorVersion
-        Libbox.setup(createSetupOptions(filesDir, dir, cacheDir))
+        createSetupOptions(filesDir, dir, cacheDir).use { setup(it) }
         setupCompleted = true
     }
 
     fun reloadSetupOptions() {
         val dir = getExternalFilesDir(null) ?: return
-        Libbox.reloadSetupOptions(createSetupOptions(filesDir, dir, cacheDir))
+        createSetupOptions(filesDir, dir, cacheDir).use { libboxReloadSetupOptions(it) }
     }
 
-    private fun createSetupOptions(baseDir: File, workingDir: File, tempDir: File): SetupOptions = SetupOptions().also {
+    private fun createSetupOptions(baseDir: File, workingDir: File, tempDir: File): SetupOptions = newSetupOptions().also {
         it.basePath = baseDir.path
         it.workingPath = workingDir.path
         it.tempPath = tempDir.path
