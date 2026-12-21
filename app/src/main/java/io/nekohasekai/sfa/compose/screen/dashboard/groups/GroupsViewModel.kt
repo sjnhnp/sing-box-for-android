@@ -115,7 +115,7 @@ class GroupsViewModel @Inject constructor(
         }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                CommandTarget.standaloneClient().setGroupExpand(groupTag, newExpanded)
+                CommandTarget.useStandaloneClient { it.setGroupExpand(groupTag, newExpanded) }
             }
         }
     }
@@ -136,7 +136,7 @@ class GroupsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             groups.forEach { group ->
                 runCatching {
-                    CommandTarget.standaloneClient().setGroupExpand(group.tag, newExpanded)
+                    CommandTarget.useStandaloneClient { it.setGroupExpand(group.tag, newExpanded) }
                 }
             }
         }
@@ -153,7 +153,7 @@ class GroupsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 // Select the new outbound immediately
-                CommandTarget.standaloneClient().selectOutbound(groupTag, itemTag)
+                CommandTarget.useStandaloneClient { it.selectOutbound(groupTag, itemTag) }
 
                 // Update local state and show snackbar
                 withContext(Dispatchers.Main) {
@@ -181,7 +181,7 @@ class GroupsViewModel @Inject constructor(
     fun closeConnections() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().closeConnections()
+                CommandTarget.useStandaloneClient { it.closeConnections() }
                 withContext(Dispatchers.Main) {
                     dismissCloseConnectionsSnackbar()
                 }
@@ -203,7 +203,7 @@ class GroupsViewModel @Inject constructor(
     fun urlTest(outboundTag: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().urlTest(outboundTag)
+                CommandTarget.useStandaloneClient { it.urlTest(outboundTag) }
             } catch (e: Exception) {
                 sendError(e)
             }
@@ -214,7 +214,7 @@ class GroupsViewModel @Inject constructor(
         updateState { copy(testingGroups = testingGroups + groupTag) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().urlTest(groupTag)
+                CommandTarget.useStandaloneClient { it.urlTest(groupTag) }
             } catch (e: Exception) {
                 sendError(e)
             } finally {

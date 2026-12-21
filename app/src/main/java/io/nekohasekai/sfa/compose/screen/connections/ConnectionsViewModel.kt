@@ -31,6 +31,7 @@ import javax.inject.Inject
 
 data class ConnectionsUiState(
     val connections: List<Connection> = emptyList(),
+    val hasActiveConnections: Boolean = false,
     val isLoading: Boolean = false,
     val stateFilter: ConnectionStateFilter = ConnectionStateFilter.Active,
     val sort: ConnectionSort = ConnectionSort.ByDate,
@@ -150,7 +151,7 @@ class ConnectionsViewModel @Inject constructor(
     fun closeConnection(connectionId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().closeConnection(connectionId)
+                CommandTarget.useStandaloneClient { it.closeConnection(connectionId) }
                 withContext(Dispatchers.Main) {
                     sendEvent(ConnectionsEvent.ConnectionClosed(connectionId))
                 }
@@ -163,7 +164,7 @@ class ConnectionsViewModel @Inject constructor(
     fun closeAllConnections() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().closeConnections()
+                CommandTarget.useStandaloneClient { it.closeConnections() }
                 withContext(Dispatchers.Main) {
                     sendEvent(ConnectionsEvent.AllConnectionsClosed)
                 }
@@ -187,7 +188,7 @@ class ConnectionsViewModel @Inject constructor(
             }
         }
         if (revision == connectionUpdates.value) {
-            updateState { copy(connections = emptyList(), isLoading = false) }
+            updateState { copy(connections = emptyList(), hasActiveConnections = false, isLoading = false) }
         }
     }
 
@@ -205,10 +206,10 @@ class ConnectionsViewModel @Inject constructor(
             val page = synchronized(connectionsLock) {
                 connectionsStore?.query(filter.libboxValue, sort.libboxValue, search, 0)
             }
-            revision to page?.items?.map { Connection.from(it) }
-        }.flowOn(Dispatchers.Default).conflate().collect { (revision, items) ->
+            Triple(revision, page?.items?.map { Connection.from(it) }, page?.hasActive == true)
+        }.flowOn(Dispatchers.Default).conflate().collect { (revision, items, hasActive) ->
             if (items != null && revision == connectionUpdates.value) {
-                updateState { copy(connections = items, isLoading = false) }
+                updateState { copy(connections = items, hasActiveConnections = hasActive, isLoading = false) }
             }
         }
     }

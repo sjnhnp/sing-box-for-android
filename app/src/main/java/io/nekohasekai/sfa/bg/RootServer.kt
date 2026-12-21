@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.RemoteCallbackList
 import android.os.RemoteException
@@ -12,12 +13,12 @@ import android.util.Log
 import com.topjohnwu.superuser.ipc.RootService
 import io.nekohasekai.libbox.AutoRedirectHandler
 import io.nekohasekai.libbox.AutoRedirectSessionRef
+import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSessionRef
 import io.nekohasekai.libbox.NeighborSubscription
 import io.nekohasekai.libbox.NeighborUpdateListener
 import io.nekohasekai.libbox.ShellSessionRef
 import io.nekohasekai.libbox.newAutoRedirectService
-import io.nekohasekai.libbox.newBridgeOptions
 import io.nekohasekai.libbox.newBridgeService
 import io.nekohasekai.libbox.openNativePipeSession
 import io.nekohasekai.libbox.openNativeShellSession
@@ -54,6 +55,10 @@ class RootServer : RootService() {
     private val autoRedirectLifecycle = Any()
 
     private val binder = object : IRootService.Stub() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean = marshalBinderTransaction(flags) {
+            super.onTransact(code, data, reply, flags)
+        }
+
         override fun destroy() {
             stopSelf()
         }
@@ -210,15 +215,17 @@ class RootServer : RootService() {
             routeTable: Int,
         ): IBridgeSession {
             val session = checkNotNull(
-                newBridgeOptions().use { options ->
-                    options.bridgeName = bridgeName ?: ""
-                    options.mtu = mtu
-                    options.inet4Port = inet4Port ?: ""
-                    options.inet6Port = inet6Port ?: ""
-                    options.ruleIndex = ruleIndex
-                    options.routeTable = routeTable
-                    newBridgeService(options)
-                },
+                newBridgeService(
+                    BridgeOptions(
+                        bridgeName = bridgeName ?: "",
+                        mtu = mtu,
+                        inet4Port = inet4Port ?: "",
+                        inet6Port = inet6Port ?: "",
+                        `interface` = "",
+                        ruleIndex = ruleIndex,
+                        routeTable = routeTable,
+                    ),
+                ),
             )
             val binder = BridgeSessionBinder(session)
             synchronized(bridgeSessions) {
@@ -337,6 +344,10 @@ class RootServer : RootService() {
         private val session: BridgeSessionRef,
     ) : IBridgeSession.Stub() {
 
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean = marshalBinderTransaction(flags) {
+            super.onTransact(code, data, reply, flags)
+        }
+
         override fun getFileDescriptor(): ParcelFileDescriptor = ParcelFileDescriptor.fromFd(session.fileDescriptor())
 
         override fun getName(): String = session.name()
@@ -366,6 +377,10 @@ class RootServer : RootService() {
         private val handlerBinder: IBinder,
     ) : IAutoRedirectSession.Stub(),
         IBinder.DeathRecipient {
+
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean = marshalBinderTransaction(flags) {
+            super.onTransact(code, data, reply, flags)
+        }
 
         override fun binderDied() {
             Log.w("RootServer", "auto-redirect handler died, closing session")
@@ -413,7 +428,16 @@ class RootServer : RootService() {
         private val session: ShellSessionRef,
     ) : IRootShellSession.Stub() {
 
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean = marshalBinderTransaction(flags) {
+            super.onTransact(code, data, reply, flags)
+        }
+
         override fun getMasterFD(): ParcelFileDescriptor = ParcelFileDescriptor.fromFd(session.masterFD())
+
+        override fun getStderrFD(): ParcelFileDescriptor? {
+            val fd = session.stderrFD()
+            return if (fd >= 0) ParcelFileDescriptor.fromFd(fd) else null
+        }
 
         override fun resize(rows: Int, cols: Int) {
             session.resize(rows, cols)

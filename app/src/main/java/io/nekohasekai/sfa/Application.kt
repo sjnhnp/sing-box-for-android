@@ -14,7 +14,6 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.getSystemService
 import io.nekohasekai.libbox.SetupOptions
-import io.nekohasekai.libbox.newSetupOptions
 import io.nekohasekai.libbox.setup
 import io.nekohasekai.sfa.bg.AppChangeReceiver
 import io.nekohasekai.sfa.bg.CrashReportManager
@@ -121,45 +120,38 @@ class Application : Application() {
             }
         }
         Settings.lastExecutedMajorVersion = currentMajorVersion
-        createSetupOptions(filesDir, dir, cacheDir).use { setup(it) }
+        setup(createSetupOptions(filesDir, dir, cacheDir))
         setupCompleted = true
     }
 
     fun reloadSetupOptions() {
         val dir = getExternalFilesDir(null) ?: return
-        createSetupOptions(filesDir, dir, cacheDir).use { libboxReloadSetupOptions(it) }
+        libboxReloadSetupOptions(createSetupOptions(filesDir, dir, cacheDir))
     }
 
-    private fun createSetupOptions(baseDir: File, workingDir: File, tempDir: File): SetupOptions = newSetupOptions().also {
-        it.basePath = baseDir.path
-        it.workingPath = workingDir.path
-        it.tempPath = tempDir.path
-        it.fixAndroidStack = Bugs.fixAndroidStack
-        it.logMaxLines = 3000
-        it.debug = BuildConfig.DEBUG
-        it.crashReportSource = "Application"
-        runCatching {
-            SetupOptions::class.java.getMethod("setAppVersion", String::class.java).invoke(it, BuildConfig.VERSION_CODE.toString())
-        }
-        runCatching {
-            SetupOptions::class.java.getMethod("setAppMarketingVersion", String::class.java).invoke(it, BuildConfig.VERSION_NAME)
-        }
-        it.oomKillerEnabled = Settings.oomKillerEnabled
-        it.oomKillerDisabled = Settings.oomKillerDisabled
-        it.oomMemoryLimit = Settings.oomMemoryLimitMB.toLong() * 1024L * 1024L
-        runCatching {
-            SetupOptions::class.java.getMethod("setPowerReportEnabled", Boolean::class.javaPrimitiveType).invoke(it, Settings.powerReportEnabled)
-        }
-        runCatching {
-            val platformMetadataJson = JSONObject().apply {
-                put("os", "Android " + Build.VERSION.RELEASE)
-                put("sdk", Build.VERSION.SDK_INT)
-                put("manufacturer", Build.MANUFACTURER)
-                put("model", Build.MODEL)
-            }.toString()
-            SetupOptions::class.java.getMethod("setPlatformMetadata", String::class.java).invoke(it, platformMetadataJson)
-        }
-    }
+    private fun createSetupOptions(baseDir: File, workingDir: File, tempDir: File): SetupOptions = SetupOptions(
+        basePath = baseDir.path,
+        workingPath = workingDir.path,
+        tempPath = tempDir.path,
+        fixAndroidStack = Bugs.fixAndroidStack,
+        commandServerListenPort = 0,
+        commandServerSecret = "",
+        logMaxLines = 3000,
+        debug = BuildConfig.DEBUG,
+        crashReportSource = "Application",
+        appVersion = BuildConfig.VERSION_CODE.toString(),
+        appMarketingVersion = BuildConfig.VERSION_NAME,
+        oomKillerEnabled = Settings.oomKillerEnabled,
+        oomKillerDisabled = Settings.oomKillerDisabled,
+        oomMemoryLimit = Settings.oomMemoryLimitMB.toLong() * 1024L * 1024L,
+        powerReportEnabled = Settings.powerReportEnabled,
+        platformMetadata = JSONObject().apply {
+            put("os", "Android " + Build.VERSION.RELEASE)
+            put("sdk", Build.VERSION.SDK_INT)
+            put("manufacturer", Build.MANUFACTURER)
+            put("model", Build.MODEL)
+        }.toString(),
+    )
 
     companion object {
         lateinit var application: BoxApplication

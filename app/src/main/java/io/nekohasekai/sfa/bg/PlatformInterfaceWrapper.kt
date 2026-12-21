@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.Settings
@@ -27,11 +28,8 @@ import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.ShellSessionRef
-import io.nekohasekai.libbox.TunOptionsRef
+import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
-import io.nekohasekai.libbox.newConnectionOwner
-import io.nekohasekai.libbox.newPlatformUser
-import io.nekohasekai.libbox.newWIFIState
 import io.nekohasekai.libbox.openNativePipeSession
 import io.nekohasekai.libbox.openNativeShellSession
 import io.nekohasekai.sfa.Application
@@ -80,8 +78,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     override fun autoDetectInterfaceControl(fd: Int) {
     }
 
-    override fun openTun(options: TunOptionsRef?): Int {
-        options?.close()
+    override fun openTun(options: TunOptions): Int {
         error("android: tun inbound requires VPN service")
     }
 
@@ -93,7 +90,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
         destinationPort: Int,
     ): ConnectionOwner {
         try {
-            val owner =
+            val uid =
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val uid =
                         Application.connectivity.getConnectionOwnerUid(
@@ -102,22 +99,24 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                             InetSocketAddress(destinationAddress, destinationPort),
                         )
                     if (uid == Process.INVALID_UID) error("android: connection owner not found")
-                    newConnectionOwner().also { it.userId = uid }
+                    uid
                 } else {
-                    checkNotNull(
-                        libboxFindConnectionOwner(
-                            ipProtocol,
-                            sourceAddress,
-                            sourcePort,
-                            destinationAddress,
-                            destinationPort,
-                        ),
-                    )
+                    libboxFindConnectionOwner(
+                        ipProtocol,
+                        sourceAddress,
+                        sourcePort,
+                        destinationAddress,
+                        destinationPort,
+                    ).userId
                 }
-            val packages = PackageQueryManager.getPackagesForUid(owner.userId)
-            owner.userName = packages.firstOrNull() ?: ""
-            owner.androidPackageNames = packages
-            return owner
+            val packages = PackageQueryManager.getPackagesForUid(uid)
+            return ConnectionOwner(
+                userId = uid,
+                userName = packages.firstOrNull() ?: "",
+                processPath = "",
+                processPaths = emptyList(),
+                androidPackageNames = packages,
+            )
         } catch (e: Exception) {
             Log.e("PlatformInterface", "findConnectionOwner", e)
             e.printStackTrace(System.err)
@@ -217,18 +216,18 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     override fun clearDNSCache() {
     }
 
-    override fun readWIFIState(): WIFIState? {
+    override fun readWIFIState(): WIFIState {
         @Suppress("DEPRECATION")
         val wifiInfo =
-            Application.wifiManager.connectionInfo ?: return null
+            Application.wifiManager.connectionInfo ?: return WIFIState("", "")
         var ssid = wifiInfo.ssid ?: ""
         if (ssid == "<unknown ssid>") {
-            return newWIFIState("", "")
+            return WIFIState("", "")
         }
         if (ssid.startsWith("\"") && ssid.endsWith("\"")) {
             ssid = ssid.substring(1, ssid.length - 1)
         }
-        return newWIFIState(ssid, wifiInfo.bssid ?: "")
+        return WIFIState(ssid, wifiInfo.bssid ?: "")
     }
 
     override fun localDNSTransport(): LocalDNSTransport? = LocalResolver
@@ -272,13 +271,13 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     }
 
     override fun openShellSession(
-        user: PlatformUser?,
+        user: PlatformUser,
         command: String,
         environ: List<String>,
         term: String,
         rows: Int,
         cols: Int,
-    ): ShellSession = requireNotNull(user).use { user ->
+    ): ShellSession {
         if (user.uid == Process.myUid()) {
             val resolved = ResolvedUser(user.username, user.uid, user.gid, user.homeDir)
             val shell = UserResolver.findShell(resolved)
@@ -315,7 +314,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                     )
                 },
             )
-            return@use NativeShellSessionWrapper(nativeSession)
+            return NativeShellSessionWrapper(nativeSession)
         }
         val rootSession = runBlocking(Dispatchers.IO) {
             RootClient.openShellSession(
@@ -327,7 +326,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                 cols,
             )
         }
-        RootShellSessionWrapper(rootSession)
+        return RootShellSessionWrapper(rootSession)
     }
 
     override fun readSystemSSHHostKey(): String {
@@ -348,7 +347,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
         RootClient.checkRootAvailable()
     }
 
-    override fun createBridge(options: BridgeOptions?): BridgeSession = requireNotNull(options).use { options ->
+    override fun createBridge(options: BridgeOptions): BridgeSession {
         val session = runBlocking(Dispatchers.IO) {
             RootClient.openBridge(
                 options.bridgeName,
@@ -359,7 +358,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                 options.routeTable,
             )
         }
-        try {
+        return try {
             val fileDescriptor = requireNotNull(session.fileDescriptor) { "missing bridge file descriptor" }
             val name: String
             val inet6Active: Boolean
@@ -409,35 +408,24 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     ) : IAutoRedirectHandler.Stub() {
         val handle = CloseableLease(handler)
 
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean = marshalBinderTransaction(flags) {
+            super.onTransact(code, data, reply, flags)
+        }
+
         override fun writeLog(level: Int, message: String?) {
             handle.use { it.writeLog(level, message ?: "") }
         }
 
-        // Binder only marshals a handful of exception types; a Go error escaping here
-        // reaches the root service as a bare failure without the message, so it is
-        // converted to IllegalStateException.
         override fun getJudgeFlow(): ParcelFileDescriptor = handle.use {
-            try {
-                ParcelFileDescriptor.adoptFd(it.judgeFlowFileDescriptor())
-            } catch (e: Exception) {
-                throw IllegalStateException(e.message ?: e.toString())
-            }
+            ParcelFileDescriptor.adoptFd(it.judgeFlowFileDescriptor())
         } ?: throw IllegalStateException("auto-redirect handler closed")
 
         override fun getRedirectListener(): ParcelFileDescriptor = handle.use {
-            try {
-                ParcelFileDescriptor.adoptFd(it.redirectListenerFileDescriptor())
-            } catch (e: Exception) {
-                throw IllegalStateException(e.message ?: e.toString())
-            }
+            ParcelFileDescriptor.adoptFd(it.redirectListenerFileDescriptor())
         } ?: throw IllegalStateException("auto-redirect handler closed")
 
         override fun getRouteAddressSet(): ParcelFileDescriptor = handle.use {
-            try {
-                ParcelFileDescriptor.adoptFd(it.routeAddressSetFileDescriptor())
-            } catch (e: Exception) {
-                throw IllegalStateException(e.message ?: e.toString())
-            }
+            ParcelFileDescriptor.adoptFd(it.routeAddressSetFileDescriptor())
         } ?: throw IllegalStateException("auto-redirect handler closed")
     }
 
@@ -460,7 +448,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
             )
         }
 
-        override fun goClose() {
+        override fun close() {
             try {
                 session.asBinder().unlinkToDeath(this, 0)
             } catch (_: NoSuchElementException) {
@@ -480,12 +468,14 @@ interface PlatformInterfaceWrapper : PlatformInterface {
 
     override fun lookupUser(username: String): PlatformUser {
         val resolved = UserResolver.resolve(username, PackageQueryManager::getApplicationInfo)
-        val platformUser = newPlatformUser()
-        platformUser.username = resolved.packageName
-        platformUser.uid = resolved.uid
-        platformUser.gid = resolved.gid
-        platformUser.homeDir = resolved.homeDir
-        return platformUser
+        return PlatformUser(
+            username = resolved.packageName,
+            uid = resolved.uid,
+            gid = resolved.gid,
+            homeDir = resolved.homeDir,
+            shell = "",
+            groups = emptyList(),
+        )
     }
 
     override fun registerMyInterface(name: String) {
@@ -529,7 +519,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
             session.setEgress(interfaceName)
         }
 
-        override fun goClose() {
+        override fun close() {
             val pfd = synchronized(this) {
                 fileDescriptor.also { fileDescriptor = null }
             }
@@ -543,6 +533,8 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     ) : ShellSession {
         override fun masterFD(): Int = session.masterFD()
 
+        override fun stderrFD(): Int = session.stderrFD()
+
         override fun resize(rows: Int, cols: Int) {
             session.resize(rows, cols)
         }
@@ -553,7 +545,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
 
         override fun waitExit(): Int = session.waitExit()
 
-        override fun goClose() {
+        override fun close() {
             session.use { it.goClose() }
         }
     }
@@ -562,8 +554,11 @@ interface PlatformInterfaceWrapper : PlatformInterface {
         private val rootSession: IRootShellSession,
     ) : ShellSession {
         private val masterPfd: ParcelFileDescriptor = rootSession.masterFD
+        private val stderrPfd: ParcelFileDescriptor? = rootSession.stderrFD
 
         override fun masterFD(): Int = masterPfd.fd
+
+        override fun stderrFD(): Int = stderrPfd?.fd ?: -1
 
         override fun resize(rows: Int, cols: Int) {
             rootSession.resize(rows, cols)
@@ -575,8 +570,9 @@ interface PlatformInterfaceWrapper : PlatformInterface {
 
         override fun waitExit(): Int = rootSession.waitFor()
 
-        override fun goClose() {
+        override fun close() {
             masterPfd.close()
+            stderrPfd?.close()
             rootSession.close()
         }
     }
